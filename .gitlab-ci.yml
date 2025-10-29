@@ -1,0 +1,89 @@
+image: python:3.9-slim
+
+stages:
+  - test
+  - build
+  - deploy
+
+variables:
+  DOCKER_HOST: tcp://docker:2375
+  DOCKER_DRIVER: overlay2
+
+services:
+  - docker:dind
+
+before_script:
+  - apt-get update -y && apt-get install -y docker.io
+  - pip install --upgrade pip
+  - pip install -r requirements.txt
+
+unit_tests:
+  stage: test
+  script:
+    - echo "Запуск unit тестов..."
+    - python -m pytest tests/unit/ -v --tb=short
+
+integration_tests:
+  stage: test
+  services:
+    - name: confluentinc/cp-zookeeper:7.5.3
+      alias: zookeeper
+    - name: confluentinc/cp-kafka:7.5.3
+      alias: kafka
+  variables:
+    ZOOKEEPER_CLIENT_PORT: 2181
+    KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+    KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+    KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+  script:
+    - echo "Ожидание запуска Kafka..."
+    - sleep 30
+    - echo "Запуск интеграционных тестов..."
+    - python -m pytest tests/integration/ -v --tb=short
+
+build_docker:
+  stage: build
+  script:
+    - echo "Сборка Docker образа..."
+    - docker build -t my-kafka-app:latest .
+    - docker images
+  only:
+    - main
+    - master
+    - develop
+
+deploy_staging:
+  stage: deploy
+  script:
+    - echo "Деплой на staging среду..."
+    - docker-compose -f docker-compose.yml up -d
+    - sleep 30
+    - docker ps
+    - docker logs kafka-app
+  environment:
+    name: staging
+    url: http://localhost:8080
+  only:
+    - develop
+
+deploy_production:
+  stage: deploy
+  script:
+    - echo "Деплой на production среду..."
+    - 'echo "Здесь будет деплой на продакшн"'
+  environment:
+    name: production
+  only:
+    - main
+    - master
+  when: manual
+
+.code_quality:
+  stage: test
+  script:
+    - echo "Проверка качества кода..."
+    - pip install pylint
+    - pylint app/ --exit-zero
+    - echo "Проверка стиля кода..."
+    - pip install pycodestyle
+    - pycodestyle app/ --max-line-length=120
